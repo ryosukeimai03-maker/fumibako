@@ -1,0 +1,28 @@
+# incoming ブランチに届いたファイルを確かめて、リリースにする
+name: 配布
+on:
+  push:
+    branches: [incoming]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 署名とファイルを確かめて、リリースにする
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          for f in files/*.part00; do cat "${f%00}"* > "${f%.part00}"; rm "${f%00}"*; done
+          cat > /tmp/check.cjs <<'JS'
+          const fs = require('fs'), c = require('crypto'), { body, sig } = JSON.parse(fs.readFileSync('files/update.json')), b = Buffer.from(body, 'base64');
+          if (!c.verify('sha256', b, fs.readFileSync('update.pem'), Buffer.from(sig, 'base64'))) throw Error('署名が合いません');
+          const x = JSON.parse(b), P = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/v${x.v}/`;
+          for (const f of [x.pc, x.sp]) { const d = fs.readFileSync('files/' + f.url.split('/').pop()); if (!f.url.startsWith(P) || d.length !== f.size || c.createHash('sha256').update(d).digest('hex') !== f.sha256) throw Error('中身が違います ' + f.url); }
+          fs.writeFileSync('/tmp/notes.md', x.notes.map(t => '- ' + t).join('\n') + '\n'); fs.writeFileSync('/tmp/v', x.v);
+          JS
+          node /tmp/check.cjs; v=$(cat /tmp/v); ls -l files
+          gh release create "v$v" files/* --target main --title "フミバコ $v" --notes-file /tmp/notes.md --latest
+          git push origin --delete incoming
